@@ -313,7 +313,7 @@ class AppSettings {
       );
 }
 
-const String kCreatorFullName = 'كمال عبد المحسن العبيدي';
+const String kCreatorFullName = 'كمال عبدالمحسن العبيدي';
 const String kAppNameAr = 'إيشا';
 const String kAppNameEn = 'ISHA';
 
