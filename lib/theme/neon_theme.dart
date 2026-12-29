@@ -37,35 +37,35 @@ class NeonPalette {
 
   static const NeonPalette cyanPurple = NeonPalette(
     id: NeonPaletteId.cyanPurple,
-    nameAr: 'سماوي وبنفسجي نيون',
-    primary: Color(0xFF00E5FF),
-    secondary: Color(0xFF7C3AED),
-    accent: Color(0xFFA855F7),
-    background: Color(0xFF050816),
-    surface: Color(0xFF0C1229),
-    surfaceElevated: Color(0xFF131B3A),
+    nameAr: 'سماوي داكن (افتراضي)',
+    primary: Color(0xFF4DA6FF),
+    secondary: Color(0xFF1A73E8),
+    accent: Color(0xFF38BDF8),
+    background: Color(0xFF000000),
+    surface: Color(0xFF131417),
+    surfaceElevated: Color(0xFF1E1F23),
   );
 
   static const NeonPalette emeraldCyan = NeonPalette(
     id: NeonPaletteId.emeraldCyan,
-    nameAr: 'زمردي وسماوي نيون',
-    primary: Color(0xFF00FFA3),
-    secondary: Color(0xFF00C2FF),
+    nameAr: 'زمردي وسماوي',
+    primary: Color(0xFF00E5A3),
+    secondary: Color(0xFF00B4D8),
     accent: Color(0xFF38BDF8),
-    background: Color(0xFF041011),
-    surface: Color(0xFF081F22),
-    surfaceElevated: Color(0xFF0E2C30),
+    background: Color(0xFF000000),
+    surface: Color(0xFF101819),
+    surfaceElevated: Color(0xFF182426),
   );
 
   static const NeonPalette roseViolet = NeonPalette(
     id: NeonPaletteId.roseViolet,
-    nameAr: 'وردي وأرجواني نيون',
-    primary: Color(0xFFFF3CAC),
-    secondary: Color(0xFF784BA0),
-    accent: Color(0xFF2B86C5),
-    background: Color(0xFF0E0515),
-    surface: Color(0xFF1A0D27),
-    surfaceElevated: Color(0xFF261438),
+    nameAr: 'أزرق وبنفسجي',
+    primary: Color(0xFF7C8BFF),
+    secondary: Color(0xFF7C3AED),
+    accent: Color(0xFF38BDF8),
+    background: Color(0xFF000000),
+    surface: Color(0xFF13121A),
+    surfaceElevated: Color(0xFF1E1C28),
   );
 
   static List<NeonPalette> get all => [cyanPurple, emeraldCyan, roseViolet];
@@ -81,9 +81,9 @@ ThemeData buildIshaTheme(NeonPalette palette) {
     secondary: palette.secondary,
     tertiary: palette.accent,
     surface: palette.surface,
-    onPrimary: const Color(0xFF030712),
+    onPrimary: Colors.white,
     onSecondary: Colors.white,
-    onSurface: const Color(0xFFF3F6FF),
+    onSurface: const Color(0xFFE8EAED),
   );
 
   return ThemeData(
@@ -91,82 +91,28 @@ ThemeData buildIshaTheme(NeonPalette palette) {
     brightness: Brightness.dark,
     colorScheme: scheme,
     scaffoldBackgroundColor: palette.background,
-    splashColor: palette.primary.withValues(alpha: 0.14),
-    highlightColor: palette.secondary.withValues(alpha: 0.10),
+    splashColor: palette.primary.withValues(alpha: 0.12),
+    highlightColor: palette.secondary.withValues(alpha: 0.08),
     cardTheme: CardThemeData(
       color: palette.surface,
       elevation: 0,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
-    ),
-    inputDecorationTheme: InputDecorationTheme(
-      filled: true,
-      fillColor: palette.surfaceElevated.withValues(alpha: 0.85),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(26),
-        borderSide: BorderSide(color: palette.primary.withValues(alpha: 0.28)),
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(26),
-        borderSide: BorderSide(color: palette.primary.withValues(alpha: 0.22)),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(26),
-        borderSide: BorderSide(color: palette.primary, width: 1.5),
-      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
     ),
     dialogTheme: DialogThemeData(
-      backgroundColor: palette.surface,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      backgroundColor: palette.surfaceElevated,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(26)),
     ),
     bottomSheetTheme: BottomSheetThemeData(
-      backgroundColor: palette.surface,
+      backgroundColor: const Color(0xFF18191C),
       shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(32)),
+        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
       ),
     ),
     snackBarTheme: SnackBarThemeData(
       backgroundColor: palette.surfaceElevated,
       contentTextStyle: const TextStyle(color: Colors.white, fontSize: 13.5),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       behavior: SnackBarBehavior.floating,
-    ),
-    textTheme: const TextTheme(
-      headlineLarge: TextStyle(
-        fontSize: 30,
-        fontWeight: FontWeight.w800,
-        color: Color(0xFFF8FAFF),
-        letterSpacing: -0.3,
-      ),
-      headlineMedium: TextStyle(
-        fontSize: 23,
-        fontWeight: FontWeight.w700,
-        color: Color(0xFFF3F6FF),
-      ),
-      titleLarge: TextStyle(
-        fontSize: 19,
-        fontWeight: FontWeight.w700,
-        color: Color(0xFFF3F6FF),
-      ),
-      titleMedium: TextStyle(
-        fontSize: 15.5,
-        fontWeight: FontWeight.w600,
-        color: Color(0xFFEAF0FF),
-      ),
-      bodyLarge: TextStyle(
-        fontSize: 15,
-        height: 1.6,
-        color: Color(0xFFE6ECFA),
-      ),
-      bodyMedium: TextStyle(
-        fontSize: 13.5,
-        height: 1.55,
-        color: Color(0xFFC2CEE8),
-      ),
-      labelMedium: TextStyle(
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        color: Color(0xFFB3C0DF),
-      ),
     ),
   );
 }

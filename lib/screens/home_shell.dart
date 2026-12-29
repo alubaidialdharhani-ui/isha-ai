@@ -3,16 +3,16 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/models.dart';
-import '../services/isha_brain.dart';
 import '../services/local_image_studio.dart';
 import '../services/platform_bridge.dart';
 import '../services/storage_service.dart';
 import '../theme/neon_theme.dart';
-import '../widgets/neon_widgets.dart';
 import 'chat_screen.dart';
+import 'customize_screen.dart';
 import 'image_studio_screen.dart';
+import 'library_screen.dart';
+import 'scheduled_screen.dart';
 import 'settings_screen.dart';
-import 'tools_screen.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({
@@ -32,533 +32,485 @@ class HomeShell extends StatefulWidget {
 
 class _HomeShellState extends State<HomeShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
-  final StorageService _storage = StorageService.instance;
 
-  int _tabIndex = 0;
-  bool _isGenerating = false;
   List<Conversation> _conversations = [];
   List<GeneratedImageItem> _gallery = [];
   late Conversation _activeConversation;
+  SmartTool? _activeTool;
+
+  final List<NotebookItem> _notebooks = [
+    NotebookItem(id: 'nb1', title: 'الإيمان بأسمائه تعالى وصفاته', pinned: true),
+    NotebookItem(id: 'nb2', title: 'تصميم بصري ملون'),
+    NotebookItem(id: 'nb3', title: 'Untitled notebook'),
+  ];
 
   @override
   void initState() {
     super.initState();
     _activeConversation = _createEmptyConversation();
-    _loadPersistedData();
+    _loadAllData();
   }
 
-  Conversation _createEmptyConversation({
-    AiMode mode = AiMode.flash,
-    String? toolId,
-    String title = 'محادثة جديدة',
-  }) {
+  Conversation _createEmptyConversation({SmartTool? tool}) {
     return Conversation(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
-      title: title,
+      title: tool?.title ?? 'محادثة جديدة',
       updatedAt: DateTime.now(),
       messages: [],
-      mode: mode,
-      toolId: toolId,
+      toolId: tool?.id,
+      mode: tool?.defaultMode ?? AiMode.adaptive,
     );
   }
 
-  Future<void> _loadPersistedData() async {
-    final loadedChats = await _storage.loadConversations();
-    final loadedGallery = await _storage.loadGallery();
+  Future<void> _loadAllData() async {
+    final convs = await StorageService.instance.loadConversations();
+    final imgs = await StorageService.instance.loadGallery();
     if (!mounted) return;
     setState(() {
-      _conversations = loadedChats;
-      _gallery = loadedGallery;
-      if (_conversations.isNotEmpty) {
-        _activeConversation = _conversations.first;
-      }
+      _conversations = convs;
+      _gallery = imgs;
     });
   }
 
-  Future<void> _persistConversations() async {
-    if (_activeConversation.messages.isNotEmpty) {
-      _conversations.removeWhere((c) => c.id == _activeConversation.id);
-      _conversations.insert(0, _activeConversation);
-    }
-    await _storage.saveConversations(_conversations);
-  }
-
-  Future<void> _handleSendMessage(
-    String text, {
-    String? attachmentLabel,
-  }) async {
-    if (text.trim().isEmpty || _isGenerating) return;
-
-    final userMsg = ChatMessage(
-      id: 'u_${DateTime.now().microsecondsSinceEpoch}',
-      isUser: true,
-      text: text.trim(),
-      timestamp: DateTime.now(),
-      attachmentLabel: attachmentLabel,
-    );
-
+  Future<void> _saveConversation(Conversation conv) async {
+    final idx = _conversations.indexWhere((c) => c.id == conv.id);
     setState(() {
-      if (_activeConversation.messages.isEmpty) {
-        _activeConversation.title = text.trim().length > 28
-            ? '${text.trim().substring(0, 28)}...'
-            : text.trim();
-      }
-      _activeConversation.messages.add(userMsg);
-      _activeConversation.updatedAt = DateTime.now();
-      _isGenerating = true;
-    });
-
-    final toolHint = _activeConversation.toolId == null
-        ? null
-        : kSmartTools
-            .firstWhere(
-              (t) => t.id == _activeConversation.toolId,
-              orElse: () => kSmartTools.first,
-            )
-            .systemHint;
-
-    // Brief natural feel pause for local responses
-    if (widget.settings.engineMode == EngineMode.local ||
-        !widget.settings.hasValidApiKey) {
-      await Future<void>.delayed(const Duration(milliseconds: 420));
-    }
-
-    final reply = await IshaBrain.respond(
-      userText: text.trim(),
-      history: _activeConversation.messages
-          .sublist(0, _activeConversation.messages.length - 1),
-      mode: _activeConversation.mode,
-      settings: widget.settings,
-      toolHint: toolHint,
-    );
-
-    String? generatedPath;
-    if (reply.suggestedImagePrompt != null) {
-      final item = await _generateAndStoreImage(
-        prompt: reply.suggestedImagePrompt!,
-        style: reply.suggestedImageStyle ?? LocalImageStudio.styles.first,
-        aspectRatio: '1:1',
-      );
-      generatedPath = item?.filePath;
-    }
-
-    final aiMsg = ChatMessage(
-      id: 'a_${DateTime.now().microsecondsSinceEpoch}',
-      isUser: false,
-      text: reply.text,
-      timestamp: DateTime.now(),
-      imagePath: generatedPath,
-      imagePrompt: reply.suggestedImagePrompt,
-      imageStyle: reply.suggestedImageStyle,
-      isLiveAi: reply.isLiveAi,
-    );
-
-    if (!mounted) return;
-    setState(() {
-      _activeConversation.messages.add(aiMsg);
-      _activeConversation.updatedAt = DateTime.now();
-      _isGenerating = false;
-    });
-    await _persistConversations();
-  }
-
-  Future<void> _handleRegenerate() async {
-    if (_isGenerating || _activeConversation.messages.isEmpty) return;
-    final lastUserIndex =
-        _activeConversation.messages.lastIndexWhere((m) => m.isUser);
-    if (lastUserIndex == -1) return;
-    final lastPrompt = _activeConversation.messages[lastUserIndex].text;
-    setState(() {
-      if (!_activeConversation.messages.last.isUser) {
-        _activeConversation.messages.removeLast();
-      }
-      _activeConversation.messages.removeAt(lastUserIndex);
-    });
-    await _handleSendMessage(lastPrompt);
-  }
-
-  Future<GeneratedImageItem?> _generateAndStoreImage({
-    required String prompt,
-    required String style,
-    required String aspectRatio,
-    int? seed,
-  }) async {
-    try {
-      final effectiveSeed =
-          seed ?? (DateTime.now().millisecondsSinceEpoch & 0x7FFFFFFF);
-      final bytes = await LocalImageStudio.generateArtwork(
-        prompt: prompt,
-        style: style,
-        aspectRatio: aspectRatio,
-        seed: effectiveSeed,
-      );
-      final id = 'img_${DateTime.now().millisecondsSinceEpoch}';
-      final path = await _storage.saveGeneratedImageBytes(id, bytes);
-      final item = GeneratedImageItem(
-        id: id,
-        prompt: prompt,
-        style: style,
-        aspectRatio: aspectRatio,
-        filePath: path,
-        createdAt: DateTime.now(),
-        seed: effectiveSeed,
-      );
-      if (mounted) {
-        setState(() => _gallery.insert(0, item));
+      if (idx >= 0) {
+        _conversations[idx] = conv;
       } else {
-        _gallery.insert(0, item);
+        _conversations.insert(0, conv);
       }
-      await _storage.saveGallery(_gallery);
-      return item;
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('حدث خطأ أثناء صناعة الصورة، حاول مرة أخرى')),
-        );
-      }
-      return null;
+      _conversations.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    });
+    await StorageService.instance.saveConversations(_conversations);
+  }
+
+  void _startNewChat([String? initialPrompt]) {
+    setState(() {
+      _activeTool = null;
+      _activeConversation = _createEmptyConversation();
+    });
+    if (initialPrompt != null && initialPrompt.isNotEmpty) {
+      _activeConversation.messages.add(
+        ChatMessage(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          isUser: true,
+          text: initialPrompt,
+          timestamp: DateTime.now(),
+        ),
+      );
     }
   }
 
-  Future<void> _saveToPhoneGallery(String filePath, String prompt) async {
-    final file = File(filePath);
-    if (!await file.exists()) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('تعذّر العثور على ملف الصورة')),
-      );
-      return;
-    }
-    final bytes = await file.readAsBytes();
-    final safeName = 'isha_${DateTime.now().millisecondsSinceEpoch}.png';
-    final ok = await PlatformBridge.saveImageToGallery(
-      bytes: bytes,
-      fileName: safeName,
-    );
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          ok
-              ? 'تم حفظ الصورة في معرض جهازك بنجاح 🎉'
-              : 'تم حفظ الصورة داخل معرض تطبيق إيشا (تصدير الجهاز متاح على أندرويد)',
+  void _openImageStudio() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          backgroundColor: Colors.black,
+          appBar: AppBar(
+            backgroundColor: Colors.black,
+            title: const Text('الصور — استوديو ISHA'),
+          ),
+          body: ImageStudioScreen(
+            palette: widget.palette,
+            settings: widget.settings,
+            gallery: _gallery,
+            onGenerateImage: ({
+              required String prompt,
+              required String style,
+              required String aspectRatio,
+              int? seed,
+            }) async {
+              final effectiveSeed = seed ?? DateTime.now().millisecondsSinceEpoch;
+              final id = 'img_$effectiveSeed';
+              final bytes = await LocalImageStudio.generateArtwork(
+                prompt: prompt,
+                style: style,
+                aspectRatio: aspectRatio,
+                seed: effectiveSeed,
+              );
+              final path = await StorageService.instance.saveGeneratedImageBytes(id, bytes);
+              final item = GeneratedImageItem(
+                id: id,
+                prompt: prompt,
+                style: style,
+                aspectRatio: aspectRatio,
+                filePath: path,
+                createdAt: DateTime.now(),
+                seed: effectiveSeed,
+              );
+              setState(() => _gallery.insert(0, item));
+              await StorageService.instance.saveGallery(_gallery);
+              return item;
+            },
+            onSaveToPhoneGallery: (filePath, prompt) async {
+              final bytes = await File(filePath).readAsBytes();
+              await PlatformBridge.saveImageToGallery(
+                bytes: bytes,
+                fileName: 'isha_${DateTime.now().millisecondsSinceEpoch}.png',
+              );
+            },
+            onDeleteImage: (item) async {
+              setState(() => _gallery.removeWhere((g) => g.id == item.id));
+              await StorageService.instance.saveGallery(_gallery);
+            },
+          ),
         ),
       ),
     );
   }
 
-  Future<void> _deleteGalleryImage(GeneratedImageItem item) async {
-    try {
-      final f = File(item.filePath);
-      if (await f.exists()) await f.delete();
-    } catch (_) {}
-    setState(() => _gallery.removeWhere((g) => g.id == item.id));
-    await _storage.saveGallery(_gallery);
-  }
-
-  void _startNewChat({AiMode? mode, String? toolId, String? title}) {
-    setState(() {
-      _activeConversation = _createEmptyConversation(
-        mode: mode ?? _activeConversation.mode,
-        toolId: toolId,
-        title: title ?? 'محادثة جديدة',
-      );
-      _tabIndex = 0;
-    });
-  }
-
-  Future<void> _selectTool(SmartTool tool) async {
-    _startNewChat(
-      mode: tool.defaultMode,
-      toolId: tool.id,
-      title: tool.title,
+  void _openLibrary() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LibraryScreen(
+          gallery: _gallery,
+          onOpenImageStudio: _openImageStudio,
+          onOpenDocPrompt: (prompt) => _startNewChat(prompt),
+        ),
+      ),
     );
-    await _handleSendMessage(tool.starterPrompt);
+  }
+
+  void _openScheduled() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ScheduledScreen(
+          onRunTask: (prompt) => _startNewChat(prompt),
+        ),
+      ),
+    );
+  }
+
+  void _openCustomize() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => CustomizeScreen(
+          onActivatePrompt: (prompt) => _startNewChat(prompt),
+        ),
+      ),
+    );
+  }
+
+  void _openSettings() {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => SettingsScreen(
+          settings: widget.settings,
+          palette: widget.palette,
+          onSettingsChanged: widget.onSettingsChanged,
+          onSelectGem: (tool) {
+            setState(() {
+              _activeTool = tool;
+              _activeConversation = _createEmptyConversation(tool: tool);
+            });
+          },
+          onClearAllHistory: () async {
+            _conversations.clear();
+            await StorageService.instance.saveConversations([]);
+            setState(() => _activeConversation = _createEmptyConversation());
+          },
+        ),
+      ),
+    );
+  }
+
+  void _createNotebookDialog() {
+    final ctrl = TextEditingController();
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1C1D20),
+        title: const Text('دفتر ملاحظات جديد', style: TextStyle(color: Colors.white)),
+        content: TextField(
+          controller: ctrl,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: 'عنوان الدفتر...',
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('إلغاء')),
+          FilledButton(
+            onPressed: () {
+              final title = ctrl.text.trim();
+              if (title.isNotEmpty) {
+                setState(() {
+                  _notebooks.insert(
+                    0,
+                    NotebookItem(
+                      id: DateTime.now().millisecondsSinceEpoch.toString(),
+                      title: title,
+                    ),
+                  );
+                });
+              }
+              Navigator.pop(ctx);
+            },
+            child: const Text('إنشاء'),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final p = widget.palette;
-
     return Scaffold(
       key: _scaffoldKey,
-      drawer: _buildHistoryDrawer(),
-      body: NeonBackground(
-        palette: p,
-        glowIntensity: widget.settings.glowIntensity,
+      backgroundColor: Colors.black,
+      drawer: Drawer(
+        width: MediaQuery.of(context).size.width * 0.86,
+        backgroundColor: Colors.black,
         child: SafeArea(
-          bottom: false,
           child: Column(
             children: [
-              Expanded(
-                child: IndexedStack(
-                  index: _tabIndex,
+              // Drawer Top Bar (ISHA | Search | Close)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Row(
                   children: [
-                    ChatScreen(
-                      palette: p,
-                      settings: widget.settings,
-                      conversation: _activeConversation,
-                      isGenerating: _isGenerating,
-                      onSendMessage: _handleSendMessage,
-                      onRegenerate: _handleRegenerate,
-                      onChangeMode: (mode) {
-                        setState(() => _activeConversation.mode = mode);
-                        _persistConversations();
-                      },
-                      onNewChat: () => _startNewChat(),
-                      onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-                      onOpenImageStudio: () => setState(() => _tabIndex = 1),
-                      onSaveGalleryImage: _saveToPhoneGallery,
-                      onReactionChanged: (_) => _persistConversations(),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white),
+                      onPressed: () => Navigator.pop(context),
                     ),
-                    ImageStudioScreen(
-                      palette: p,
-                      settings: widget.settings,
-                      gallery: _gallery,
-                      onGenerateImage: _generateAndStoreImage,
-                      onSaveToPhoneGallery: _saveToPhoneGallery,
-                      onDeleteImage: _deleteGalleryImage,
+                    IconButton(
+                      icon: const Icon(Icons.search, color: Colors.white),
+                      onPressed: () {},
                     ),
-                    ToolsScreen(
-                      palette: p,
-                      settings: widget.settings,
-                      onSelectTool: _selectTool,
+                    const Spacer(),
+                    const Text(
+                      'ISHA',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w500,
+                      ),
                     ),
-                    SettingsScreen(
-                      palette: p,
-                      settings: widget.settings,
-                      onSettingsChanged: widget.onSettingsChanged,
-                      onClearAllChats: () async {
-                        setState(() {
-                          _conversations.clear();
-                          _activeConversation = _createEmptyConversation();
-                        });
-                        await _storage.saveConversations([]);
+                    const SizedBox(width: 10),
+                  ],
+                ),
+              ),
+
+              Expanded(
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  children: [
+                    _DrawerNavRow(
+                      icon: Icons.grid_view_rounded,
+                      label: 'المكتبة',
+                      onTap: () {
+                        Navigator.pop(context);
+                        _openLibrary();
                       },
-                      onClearGallery: () async {
-                        await _storage.clearGalleryFiles();
-                        setState(() => _gallery.clear());
+                    ),
+                    _DrawerNavRow(
+                      icon: Icons.photo_library_outlined,
+                      label: 'الصور',
+                      onTap: () {
+                        Navigator.pop(context);
+                        _openImageStudio();
                       },
+                    ),
+                    _DrawerNavRow(
+                      icon: Icons.schedule_rounded,
+                      label: 'الطلبات المُجدوَلة',
+                      onTap: () {
+                        Navigator.pop(context);
+                        _openScheduled();
+                      },
+                    ),
+                    _DrawerNavRow(
+                      icon: Icons.tune_rounded,
+                      label: 'تخصيص',
+                      onTap: () {
+                        Navigator.pop(context);
+                        _openCustomize();
+                      },
+                    ),
+                    _DrawerNavRow(
+                      icon: Icons.movie_outlined,
+                      label: 'فيديوهات',
+                      onTap: () {
+                        Navigator.pop(context);
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('مكتبة الفيديوهات فارغة حالياً')),
+                        );
+                      },
+                    ),
+
+                    const SizedBox(height: 18),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Text(
+                        'دفاتر الملاحظات',
+                        style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 13.5),
+                      ),
+                    ),
+                    _DrawerNavRow(
+                      icon: Icons.add,
+                      label: 'دفتر ملاحظات جديد',
+                      onTap: _createNotebookDialog,
+                    ),
+                    ..._notebooks.map((nb) => ListTile(
+                          leading: Icon(
+                            nb.pinned ? Icons.push_pin_outlined : Icons.book_outlined,
+                            color: Colors.white54,
+                            size: 20,
+                          ),
+                          title: Text(
+                            nb.title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 14.5),
+                          ),
+                          onTap: () {
+                            Navigator.pop(context);
+                            _startNewChat('افتح دفتر الملاحظات: ${nb.title}');
+                          },
+                        )),
+
+                    const SizedBox(height: 14),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Row(
+                        children: [
+                          Text('الكل', style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 13.5)),
+                          Spacer(),
+                          Icon(Icons.filter_alt_outlined, color: Color(0xFF9AA0A6), size: 18),
+                        ],
+                      ),
+                    ),
+                    if (_conversations.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                        child: Text(
+                          'ستظهر محادثاتك السابقة هنا',
+                          style: TextStyle(color: Colors.white38, fontSize: 13),
+                        ),
+                      )
+                    else
+                      ..._conversations.map((c) => ListTile(
+                            title: Text(
+                              c.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(color: Color(0xFFE8EAED), fontSize: 14.5),
+                            ),
+                            onTap: () {
+                              Navigator.pop(context);
+                              setState(() => _activeConversation = c);
+                            },
+                          )),
+                  ],
+                ),
+              ),
+
+              // Bottom sticky bar: محادثة | ترقية | الإعدادات
+              Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
+                child: Row(
+                  children: [
+                    GestureDetector(
+                      onTap: () {
+                        Navigator.pop(context);
+                        _startNewChat();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2B6EF6),
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.edit_square, color: Colors.white, size: 18),
+                            SizedBox(width: 8),
+                            Text('محادثة', style: TextStyle(color: Colors.white, fontSize: 14.5)),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const Spacer(),
+                    GestureDetector(
+                      onTap: () {
+                        Navigator.pop(context);
+                        _openSettings();
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF2B6EF6),
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        child: const Text('ترقية', style: TextStyle(color: Colors.white, fontSize: 14.5)),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    GestureDetector(
+                      onTap: () {
+                        Navigator.pop(context);
+                        _openSettings();
+                      },
+                      child: Container(
+                        width: 44,
+                        height: 44,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF1F2023),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.settings_outlined, color: Colors.white, size: 22),
+                      ),
                     ),
                   ],
                 ),
               ),
-              _buildFloatingNavBar(),
             ],
           ),
         ),
       ),
-    );
-  }
-
-  Widget _buildFloatingNavBar() {
-    final p = widget.palette;
-    final items = const [
-      _NavItem(icon: Icons.chat_bubble_rounded, label: 'محادثة'),
-      _NavItem(icon: Icons.auto_awesome_rounded, label: 'الصور'),
-      _NavItem(icon: Icons.grid_view_rounded, label: 'الأدوات'),
-      _NavItem(icon: Icons.tune_rounded, label: 'الإعدادات'),
-    ];
-
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-          decoration: BoxDecoration(
-            color: p.surface.withValues(alpha: 0.92),
-            borderRadius: BorderRadius.circular(32),
-            border: Border.all(
-              color: p.primary.withValues(alpha: 0.28),
-              width: 1.2,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: p.primary.withValues(alpha: 0.14 * widget.settings.glowIntensity),
-                blurRadius: 20,
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceAround,
-            children: List.generate(items.length, (i) {
-              final selected = _tabIndex == i;
-              final item = items[i];
-              return Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => setState(() => _tabIndex = i),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 220),
-                    padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(24),
-                      gradient: selected ? p.buttonGradient : null,
-                      boxShadow: selected
-                          ? [
-                              BoxShadow(
-                                color: p.primary.withValues(alpha: 0.35),
-                                blurRadius: 12,
-                              ),
-                            ]
-                          : null,
-                    ),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          item.icon,
-                          size: 20,
-                          color: selected ? Colors.white : Colors.white54,
-                        ),
-                        const SizedBox(height: 3),
-                        Text(
-                          item.label,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: selected ? FontWeight.w800 : FontWeight.w500,
-                            color: selected ? Colors.white : Colors.white54,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildHistoryDrawer() {
-    final p = widget.palette;
-    return Drawer(
-      backgroundColor: p.background,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.horizontal(left: Radius.circular(30)),
-      ),
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  NeonMiniSpark(palette: p, size: 36),
-                  const SizedBox(width: 10),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'إيشا AI',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900),
-                        ),
-                        Text(
-                          kCreatorFullName,
-                          style: TextStyle(fontSize: 11.5, color: Colors.white60),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              NeonPillButton(
-                palette: p,
-                icon: Icons.add_rounded,
-                label: 'محادثة جديدة',
-                onPressed: () {
-                  Navigator.pop(context);
-                  _startNewChat();
-                },
-              ),
-              const SizedBox(height: 20),
-              const Text(
-                'المحادثات السابقة',
-                style: TextStyle(fontSize: 13, color: Colors.white54, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 10),
-              Expanded(
-                child: _conversations.isEmpty
-                    ? const Center(
-                        child: Text(
-                          'لا توجد محادثات محفوظة بعد',
-                          style: TextStyle(color: Colors.white38, fontSize: 13),
-                        ),
-                      )
-                    : ListView.builder(
-                        itemCount: _conversations.length,
-                        itemBuilder: (ctx, i) {
-                          final conv = _conversations[i];
-                          final active = conv.id == _activeConversation.id;
-                          return Padding(
-                            padding: const EdgeInsets.only(bottom: 8),
-                            child: NeonCard(
-                              palette: p,
-                              radius: 20,
-                              glowIntensity: active ? 0.65 : 0.1,
-                              borderColor: active ? p.primary : Colors.white12,
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                              onTap: () {
-                                Navigator.pop(context);
-                                setState(() {
-                                  _activeConversation = conv;
-                                  _tabIndex = 0;
-                                });
-                              },
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Icons.chat_bubble_outline_rounded,
-                                    size: 16,
-                                    color: active ? p.primary : Colors.white54,
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      conv.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontSize: 13.5),
-                                    ),
-                                  ),
-                                  IconButton(
-                                    visualDensity: VisualDensity.compact,
-                                    icon: const Icon(Icons.close_rounded, size: 16, color: Colors.white38),
-                                    onPressed: () async {
-                                      setState(() {
-                                        _conversations.removeWhere((c) => c.id == conv.id);
-                                        if (_activeConversation.id == conv.id) {
-                                          _activeConversation = _conversations.isNotEmpty
-                                              ? _conversations.first
-                                              : _createEmptyConversation();
-                                        }
-                                      });
-                                      await _storage.saveConversations(_conversations);
-                                    },
-                                  ),
-                                ],
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-              ),
-            ],
-          ),
-        ),
+      body: ChatScreen(
+        conversation: _activeConversation,
+        settings: widget.settings,
+        palette: widget.palette,
+        activeTool: _activeTool,
+        onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+        onNewChat: _startNewChat,
+        onConversationUpdated: _saveConversation,
+        onImageGenerated: (item) async {
+          setState(() => _gallery.insert(0, item));
+          await StorageService.instance.saveGallery(_gallery);
+        },
+        onOpenImageStudio: _openImageStudio,
+        onOpenNotebooks: _createNotebookDialog,
+        onSettingsChanged: widget.onSettingsChanged,
       ),
     );
   }
 }
 
-class _NavItem {
-  const _NavItem({required this.icon, required this.label});
+class _DrawerNavRow extends StatelessWidget {
+  const _DrawerNavRow({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
   final IconData icon;
   final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      leading: Icon(icon, color: Colors.white, size: 22),
+      title: Text(
+        label,
+        style: const TextStyle(color: Colors.white, fontSize: 15.5, fontWeight: FontWeight.w400),
+      ),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      onTap: onTap,
+    );
+  }
 }

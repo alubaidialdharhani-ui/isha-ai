@@ -276,7 +276,7 @@ class IshaBrain {
       },
       'contents': contents,
       'generationConfig': {
-        'temperature': mode == AiMode.code ? 0.25 : (mode == AiMode.art ? 0.9 : 0.7),
+        'temperature': mode == AiMode.carbon ? 0.25 : (mode == AiMode.helium ? 0.85 : 0.7),
       },
     });
 
@@ -450,21 +450,21 @@ class IshaBrain {
 
     // Default helpful local mode answer (honest, clear, structured)
     final modeNote = switch (mode) {
-      AiMode.flash => 'إجابة سريعة من **إيشا فلاش**',
-      AiMode.pro => 'تحليل منظم من **إيشا برو**',
-      AiMode.code => 'مساعدة تقنية من **إيشا كود**',
-      AiMode.art => 'إلهام إبداعي من **إيشا فن**',
+      AiMode.adaptive => 'إجابة ذكية من **ISHA المتكيّف**',
+      AiMode.helium => 'مساعدة يومية من **ISHA هيليوم**',
+      AiMode.neon => 'تحليل أعمق من **ISHA Neon**',
+      AiMode.carbon => 'مساعدة برمجية من **ISHA Carbon**',
     };
 
     final hintLine = toolHint != null && toolHint.isNotEmpty ? '\n\n*(ضمن أداة مخصصة جاهزة للربط السحابي)*' : '';
 
     return '$modeNote حول: **"$rawText"**\n\n'
-        'أنا أعمل حالياً في **الوضع المحلي التجريبي** (بدون مفتاح API) بحيث تستمتع بتجربة تطبيق **إيشا** كاملةً فوراً:\n'
+        'أنا أعمل حالياً في **الوضع المحلي الذكي** (بدون مفتاح API) بحيث تستمتع بتجربة تطبيق **إيشا (ISHA)** كاملةً فوراً:\n'
         '• جرّب أن تقول: **"من اللي صممك؟"**\n'
-        '• جرّب أن تقول: **"اصنع لي صورة مدينة مستقبلية"** أو افتح تبويب **استوديو الصور**\n'
+        '• جرّب أن تقول: **"اصنع لي صورة مدينة مستقبلية"** أو افتح **إنشاء الصور** من قائمة `+`\n'
         '• جرّب مسألة رياضية مثل: **`(25 * 4) + 18`**\n'
         '• جرّب طلب: **"اكتب لي كود Flutter لبطاقة نيون"** أو **"خطط لي جدولي اليومي"**\n\n'
-        'وعندما ترغب بتفعيل قدرات **Gemini الكاملة** للإجابة عن أي سؤال مفتوح في العالم، افتح **الإعدادات ← ربط Gemini API** وأدخل مفتاحك فقط دون الحاجة لتعديل التطبيق!$hintLine';
+        'وعندما ترغب بتفعيل الذكاء السحابي الكامل، افتح **الإعدادات ← ربط ISHA API** وأدخل مفتاحك!$hintLine';
   }
 
   static bool _matchesAny(String normalized, List<String> keywords) {

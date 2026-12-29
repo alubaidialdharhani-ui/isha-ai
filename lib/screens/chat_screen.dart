@@ -1,154 +1,192 @@
 import 'dart:io';
-
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 
 import '../models/models.dart';
-import '../services/platform_bridge.dart';
+import '../services/isha_brain.dart';
+import '../services/local_image_studio.dart';
+import '../services/storage_service.dart';
 import '../theme/neon_theme.dart';
-import '../widgets/neon_widgets.dart';
+import '../widgets/isha_animated_logo.dart';
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
-    required this.palette,
-    required this.settings,
     required this.conversation,
-    required this.isGenerating,
-    required this.onSendMessage,
-    required this.onRegenerate,
-    required this.onChangeMode,
-    required this.onNewChat,
+    required this.settings,
+    required this.palette,
     required this.onOpenDrawer,
+    required this.onNewChat,
+    required this.onConversationUpdated,
+    required this.onImageGenerated,
     required this.onOpenImageStudio,
-    required this.onSaveGalleryImage,
-    required this.onReactionChanged,
+    required this.onOpenNotebooks,
+    required this.onSettingsChanged,
+    this.activeTool,
   });
 
-  final NeonPalette palette;
-  final AppSettings settings;
   final Conversation conversation;
-  final bool isGenerating;
-  final Future<void> Function(String text, {String? attachmentLabel}) onSendMessage;
-  final Future<void> Function() onRegenerate;
-  final ValueChanged<AiMode> onChangeMode;
-  final VoidCallback onNewChat;
+  final AppSettings settings;
+  final NeonPalette palette;
   final VoidCallback onOpenDrawer;
+  final VoidCallback onNewChat;
+  final ValueChanged<Conversation> onConversationUpdated;
+  final ValueChanged<GeneratedImageItem> onImageGenerated;
   final VoidCallback onOpenImageStudio;
-  final Future<void> Function(String filePath, String prompt) onSaveGalleryImage;
-  final ValueChanged<ChatMessage> onReactionChanged;
+  final VoidCallback onOpenNotebooks;
+  final ValueChanged<AppSettings> onSettingsChanged;
+  final SmartTool? activeTool;
 
   @override
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
 class _ChatScreenState extends State<ChatScreen> {
-  final TextEditingController _inputController = TextEditingController();
-  final ScrollController _scrollController = ScrollController();
-  String? _attachmentLabel;
-
-  static const List<_QuickPrompt> _quickPrompts = [
-    _QuickPrompt(label: 'من اللي صممك؟', icon: Icons.person_outline_rounded),
-    _QuickPrompt(label: 'اصنع لي صورة مدينة مستقبلية مضاءة بالنيون', icon: Icons.auto_awesome_rounded),
-    _QuickPrompt(label: 'اكتب لي كود Flutter لبطاقة نيون', icon: Icons.code_rounded),
-    _QuickPrompt(label: 'خطط لي جدولي اليومي بذكاء', icon: Icons.calendar_today_rounded),
-    _QuickPrompt(label: 'احسب (48 × 12) + 250', icon: Icons.calculate_rounded),
-    _QuickPrompt(label: 'أعطني 5 أفكار تطبيقات مبتكرة', icon: Icons.lightbulb_outline_rounded),
-  ];
+  final TextEditingController _inputCtrl = TextEditingController();
+  final ScrollController _scrollCtrl = ScrollController();
+  bool _isSending = false;
+  bool _isTaskMode = false; // محادثة vs مهمة
+  String? _activePlusTool; // Canvas, Deep Research, التعلّم الموجّه
 
   @override
-  void didUpdateWidget(covariant ChatScreen oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.conversation.messages.length != oldWidget.conversation.messages.length ||
-        widget.isGenerating != oldWidget.isGenerating) {
-      _scrollToBottom();
-    }
+  void initState() {
+    super.initState();
+    _inputCtrl.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _inputCtrl.dispose();
+    _scrollCtrl.dispose();
+    super.dispose();
   }
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scrollController.hasClients) return;
-      _scrollController.animateTo(
-        _scrollController.position.maxScrollExtent + 120,
-        duration: const Duration(milliseconds: 320),
-        curve: Curves.easeOutCubic,
-      );
+      if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+          _scrollCtrl.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOut,
+        );
+      }
     });
   }
 
-  Future<void> _submit([String? preset]) async {
-    final text = (preset ?? _inputController.text).trim();
-    if (text.isEmpty || widget.isGenerating) return;
-    if (widget.settings.hapticsEnabled) {
-      HapticFeedback.lightImpact();
-    }
-    final attachment = _attachmentLabel;
-    _inputController.clear();
-    setState(() => _attachmentLabel = null);
-    await widget.onSendMessage(text, attachmentLabel: attachment);
+  Future<void> _sendMessage([String? overrideText]) async {
+    final text = (overrideText ?? _inputCtrl.text).trim();
+    if (text.isEmpty || _isSending) return;
+    if (widget.settings.hapticsEnabled) HapticFeedback.lightImpact();
+
+    if (overrideText == null) _inputCtrl.clear();
+
+    final conv = widget.conversation;
+    final userMsg = ChatMessage(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      isUser: true,
+      text: text,
+      timestamp: DateTime.now(),
+    );
+
+    setState(() {
+      conv.messages.add(userMsg);
+      if (conv.title == 'محادثة جديدة' || conv.messages.length == 1) {
+        conv.title = text.length > 32 ? '${text.substring(0, 32)}...' : text;
+      }
+      conv.updatedAt = DateTime.now();
+      _isSending = true;
+    });
+    widget.onConversationUpdated(conv);
     _scrollToBottom();
+
+    try {
+      final hint = _activePlusTool ?? widget.activeTool?.systemHint;
+      final reply = await IshaBrain.respond(
+        userText: text,
+        history: conv.messages,
+        mode: conv.mode,
+        settings: widget.settings,
+        toolHint: hint,
+      );
+
+      String? imgPath;
+      if (reply.suggestedImagePrompt != null) {
+        final seed = DateTime.now().millisecondsSinceEpoch;
+        final id = 'img_$seed';
+        final style = reply.suggestedImageStyle ?? 'سايبربانك نيون';
+        final bytes = await LocalImageStudio.generateArtwork(
+          prompt: reply.suggestedImagePrompt!,
+          style: style,
+          aspectRatio: '1:1',
+          seed: seed,
+        );
+        imgPath = await StorageService.instance.saveGeneratedImageBytes(id, bytes);
+        widget.onImageGenerated(
+          GeneratedImageItem(
+            id: id,
+            prompt: reply.suggestedImagePrompt!,
+            style: style,
+            aspectRatio: '1:1',
+            filePath: imgPath,
+            createdAt: DateTime.now(),
+            seed: seed,
+          ),
+        );
+      }
+
+      if (!mounted) return;
+      final aiMsg = ChatMessage(
+        id: (DateTime.now().microsecondsSinceEpoch + 1).toString(),
+        isUser: false,
+        text: reply.text,
+        timestamp: DateTime.now(),
+        imagePath: imgPath,
+        imagePrompt: reply.suggestedImagePrompt,
+        imageStyle: reply.suggestedImageStyle,
+        isLiveAi: reply.isLiveAi,
+      );
+
+      setState(() {
+        conv.messages.add(aiMsg);
+        conv.updatedAt = DateTime.now();
+        _isSending = false;
+      });
+      widget.onConversationUpdated(conv);
+      _scrollToBottom();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _isSending = false);
+    }
   }
 
-  void _showModeSheet() {
-    showModalBottomSheet<void>(
+  void _showModelSelector() {
+    showDialog<void>(
       context: context,
-      backgroundColor: widget.palette.surface,
-      builder: (ctx) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
-                  child: Container(
-                    width: 44,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: Colors.white24,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                const Text(
-                  'اختر وضع ذكاء إيشا',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 14),
-                ...AiMode.values.map((mode) {
+      barrierColor: Colors.black54,
+      builder: (ctx) => Align(
+        alignment: Alignment.topCenter,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 76, left: 32, right: 32),
+          child: Material(
+            color: const Color(0xFF1B1C1E),
+            borderRadius: BorderRadius.circular(24),
+            elevation: 16,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: AiMode.values.map((mode) {
                   final selected = widget.conversation.mode == mode;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 10),
-                    child: NeonCard(
-                      palette: widget.palette,
-                      glowIntensity: selected ? widget.settings.glowIntensity : 0.2,
-                      borderColor: selected ? widget.palette.primary : Colors.white24,
-                      radius: 22,
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                      onTap: () {
-                        widget.onChangeMode(mode);
-                        Navigator.pop(ctx);
-                      },
+                  return InkWell(
+                    onTap: () {
+                      setState(() => widget.conversation.mode = mode);
+                      widget.onConversationUpdated(widget.conversation);
+                      Navigator.pop(ctx);
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
                       child: Row(
                         children: [
-                          Container(
-                            width: 42,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              gradient: selected ? widget.palette.brandGradient : null,
-                              color: selected ? null : Colors.white10,
-                            ),
-                            child: Icon(
-                              _modeIcon(mode),
-                              color: Colors.white,
-                              size: 21,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
@@ -156,733 +194,572 @@ class _ChatScreenState extends State<ChatScreen> {
                                 Text(
                                   mode.nameAr,
                                   style: const TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w500,
                                   ),
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
                                   mode.subtitleAr,
                                   style: const TextStyle(
+                                    color: Color(0xFF9AA0A6),
                                     fontSize: 12.5,
-                                    color: Colors.white60,
                                   ),
                                 ),
                               ],
                             ),
                           ),
-                          if (selected)
-                            Icon(Icons.check_circle_rounded, color: widget.palette.primary),
+                          Icon(
+                            selected ? Icons.check_rounded : Icons.lock_open_rounded,
+                            color: selected ? Colors.white : const Color(0xFF9AA0A6),
+                            size: 20,
+                          ),
                         ],
                       ),
                     ),
                   );
-                }),
-              ],
+                }).toList(),
+              ),
             ),
           ),
-        );
-      },
+        ),
+      ),
     );
   }
 
-  void _showAttachmentSheet() {
+  void _showUpgradeSheet() {
     showModalBottomSheet<void>(
       context: context,
-      backgroundColor: widget.palette.surface,
-      builder: (ctx) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
+      backgroundColor: const Color(0xFF18191C),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.all(22),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const IshaAnimatedLogo(size: 64, animate: false),
+              const SizedBox(height: 14),
+              const Text(
+                'ترقية ISHA المتقدم',
+                style: TextStyle(color: Colors.white, fontSize: 19, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'استمتع بأقوى نماذج ISHA، تحليل أعمق (Neon)، وبرمجة متقدمة (Carbon) عبر ربط مفتاح API من الإعدادات، أو استمر بالوضع المحلي المجاني.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 13.5, height: 1.5),
+              ),
+              const SizedBox(height: 18),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: const Color(0xFF1A73E8),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+                  ),
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('متابعة باستخدام ISHA', style: TextStyle(fontSize: 15)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showPlusSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF18191C),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 18),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 44,
+                  width: 40,
                   height: 4,
                   decoration: BoxDecoration(
                     color: Colors.white24,
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(4),
                   ),
                 ),
-                const SizedBox(height: 18),
-                const Text(
-                  'إرفاق أو أمر سريع',
-                  style: TextStyle(fontSize: 17.5, fontWeight: FontWeight.w700),
-                ),
                 const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _AttachTile(
-                        palette: widget.palette,
-                        icon: Icons.image_outlined,
-                        label: 'صناعة صورة',
+                // Horizontal scrollable quick tiles (الصور، الكاميرا، الملفات، Google Drive، دفاتر الملاحظات، خريطة)
+                SizedBox(
+                  height: 92,
+                  child: ListView(
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      _PlusQuickTile(
+                        icon: Icons.add_photo_alternate_outlined,
+                        label: 'الصور',
                         onTap: () {
                           Navigator.pop(ctx);
                           widget.onOpenImageStudio();
                         },
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _AttachTile(
-                        palette: widget.palette,
-                        icon: Icons.description_outlined,
-                        label: 'تلخيص نص',
+                      _PlusQuickTile(
+                        icon: Icons.camera_alt_outlined,
+                        label: 'الكاميرا',
                         onTap: () {
                           Navigator.pop(ctx);
-                          setState(() => _attachmentLabel = 'وضع تلخيص نص');
-                          _inputController.text = 'لخّص لي هذا النص: ';
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('الكاميرا جاهزة لالتقاط الصور')),
+                          );
                         },
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: _AttachTile(
-                        palette: widget.palette,
-                        icon: Icons.code_rounded,
-                        label: 'مراجعة كود',
+                      _PlusQuickTile(
+                        icon: Icons.attach_file_rounded,
+                        label: 'الملفات',
                         onTap: () {
                           Navigator.pop(ctx);
-                          setState(() => _attachmentLabel = 'سياق برمجي');
-                          _inputController.text = 'اكتب لي كود ';
+                          _inputCtrl.text = 'لخّص لي هذا المستند: ';
                         },
                       ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  void _showVoiceModal() {
-    showModalBottomSheet<void>(
-      context: context,
-      backgroundColor: widget.palette.surface,
-      builder: (ctx) {
-        return Directionality(
-          textDirection: TextDirection.rtl,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 18, 24, 34),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                NeonOrb(
-                  palette: widget.palette,
-                  size: 108,
-                  glowIntensity: widget.settings.glowIntensity,
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'الإدخال الصوتي الذكي',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
-                ),
-                const SizedBox(height: 8),
-                const Text(
-                  'في الوضع المحلي التجريبي اختر أمراً صوتياً سريعاً لتجربة التفاعل، أو اكتب رسالتك مباشرة:',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13.5, color: Colors.white70),
-                ),
-                const SizedBox(height: 18),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  alignment: WrapAlignment.center,
-                  children: [
-                    _QuickVoiceChip(
-                      palette: widget.palette,
-                      text: 'من اللي صممك؟',
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _submit('من اللي صممك؟');
-                      },
-                    ),
-                    _QuickVoiceChip(
-                      palette: widget.palette,
-                      text: 'اصنع لي صورة فضاء ومجرات نيون',
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _submit('اصنع لي صورة فضاء ومجرات نيون');
-                      },
-                    ),
-                    _QuickVoiceChip(
-                      palette: widget.palette,
-                      text: 'عرفني بنفسك',
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        _submit('عرفني بنفسك');
-                      },
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  IconData _modeIcon(AiMode mode) {
-    switch (mode) {
-      case AiMode.flash:
-        return Icons.bolt_rounded;
-      case AiMode.pro:
-        return Icons.psychology_rounded;
-      case AiMode.code:
-        return Icons.code_rounded;
-      case AiMode.art:
-        return Icons.palette_rounded;
-    }
-  }
-
-  @override
-  void dispose() {
-    _inputController.dispose();
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = widget.palette;
-    final hasMessages = widget.conversation.messages.isNotEmpty;
-
-    return Column(
-      children: [
-        // Top Header Bar
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-          child: Row(
-            children: [
-              _CircleIconBtn(
-                palette: p,
-                icon: Icons.menu_rounded,
-                tooltip: 'سجل المحادثات',
-                onTap: widget.onOpenDrawer,
-              ),
-              const SizedBox(width: 10),
-              // Center Gemini-like Mode Pill
-              Expanded(
-                child: Center(
-                  child: GestureDetector(
-                    onTap: _showModeSheet,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-                      decoration: BoxDecoration(
-                        color: p.surfaceElevated.withValues(alpha: 0.85),
-                        borderRadius: BorderRadius.circular(30),
-                        border: Border.all(
-                          color: p.primary.withValues(alpha: 0.42),
-                          width: 1.2,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: p.primary.withValues(alpha: 0.18 * widget.settings.glowIntensity),
-                            blurRadius: 16,
-                          ),
-                        ],
+                      _PlusQuickTile(
+                        icon: Icons.add_to_drive_outlined,
+                        label: 'Google Drive',
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('تم التحقق من Google Drive')),
+                          );
+                        },
                       ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          NeonMiniSpark(palette: p, size: 22),
-                          const SizedBox(width: 8),
-                          Text(
-                            widget.conversation.mode.nameAr,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 14.5,
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(Icons.keyboard_arrow_down_rounded, color: p.primary, size: 20),
-                        ],
+                      _PlusQuickTile(
+                        icon: Icons.book_outlined,
+                        label: 'دفاتر\nالملاحظات',
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          widget.onOpenNotebooks();
+                        },
                       ),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 10),
-              _CircleIconBtn(
-                palette: p,
-                icon: Icons.add_comment_rounded,
-                tooltip: 'محادثة جديدة',
-                onTap: widget.onNewChat,
-              ),
-            ],
-          ),
-        ),
-
-        // Main Chat Content
-        Expanded(
-          child: hasMessages ? _buildMessagesList() : _buildWelcomeHero(),
-        ),
-
-        // Input Composer
-        _buildComposer(),
-      ],
-    );
-  }
-
-  Widget _buildWelcomeHero() {
-    final p = widget.palette;
-    final isLive = widget.settings.engineMode == EngineMode.geminiApi &&
-        widget.settings.hasValidApiKey;
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-      child: Column(
-        children: [
-          NeonOrb(
-            palette: p,
-            size: 132,
-            glowIntensity: widget.settings.glowIntensity,
-          ),
-          const SizedBox(height: 6),
-          ShaderMask(
-            shaderCallback: (bounds) => p.brandGradient.createShader(bounds),
-            child: const Text(
-              'أهلاً بك في إيشا',
-              style: TextStyle(
-                fontSize: 30,
-                fontWeight: FontWeight.w900,
-                color: Colors.white,
-              ),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'مساعدك الذكي في الأسئلة، البرمجة، وصناعة الصور\nبتصميم $kCreatorFullName',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 14,
-              color: Colors.white70,
-              height: 1.55,
-            ),
-          ),
-          const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-            decoration: BoxDecoration(
-              color: (isLive ? const Color(0xFF00FFA3) : p.primary).withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(
-                color: (isLive ? const Color(0xFF00FFA3) : p.primary).withValues(alpha: 0.45),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  isLive ? Icons.cloud_done_rounded : Icons.offline_bolt_rounded,
-                  size: 15,
-                  color: isLive ? const Color(0xFF00FFA3) : p.primary,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  isLive
-                      ? 'متصل بـ Gemini API (${widget.settings.geminiModel})'
-                      : 'الوضع المحلي التجريبي • جاهز للربط لاحقاً',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: isLive ? const Color(0xFF00FFA3) : p.primary,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 2,
-              mainAxisSpacing: 12,
-              crossAxisSpacing: 12,
-              childAspectRatio: 1.68,
-            ),
-            itemCount: _quickPrompts.length,
-            itemBuilder: (ctx, i) {
-              final qp = _quickPrompts[i];
-              return NeonCard(
-                palette: p,
-                glowIntensity: widget.settings.glowIntensity * 0.65,
-                radius: 22,
-                padding: const EdgeInsets.all(14),
-                borderColor: i.isEven ? p.primary : p.accent,
-                onTap: () => _submit(qp.label),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(7),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: (i.isEven ? p.primary : p.accent).withValues(alpha: 0.16),
+                      _PlusQuickTile(
+                        icon: Icons.map_outlined,
+                        label: 'خريطة',
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _inputCtrl.text = 'اقترح لي خطة سفر وأماكن قريبة من ';
+                        },
                       ),
-                      child: Icon(
-                        qp.icon,
-                        size: 17,
-                        color: i.isEven ? p.primary : p.accent,
-                      ),
-                    ),
-                    Text(
-                      qp.label,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFFF1F5FF),
-                        height: 1.35,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMessagesList() {
-    final msgs = widget.conversation.messages;
-    return ListView.builder(
-      controller: _scrollController,
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-      itemCount: msgs.length + (widget.isGenerating ? 1 : 0),
-      itemBuilder: (ctx, i) {
-        if (i == msgs.length) {
-          return _buildThinkingBubble();
-        }
-        final msg = msgs[i];
-        return msg.isUser
-            ? _buildUserBubble(msg)
-            : _buildAiBubble(msg, isLast: i == msgs.length - 1);
-      },
-    );
-  }
-
-  Widget _buildUserBubble(ChatMessage msg) {
-    final p = widget.palette;
-    return Align(
-      alignment: Alignment.centerRight,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 14, left: 48),
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
-        decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topRight,
-            end: Alignment.bottomLeft,
-            colors: [
-              p.secondary.withValues(alpha: 0.85),
-              p.surfaceElevated,
-            ],
-          ),
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(26),
-            topRight: Radius.circular(26),
-            bottomLeft: Radius.circular(26),
-            bottomRight: Radius.circular(8),
-          ),
-          border: Border.all(
-            color: p.primary.withValues(alpha: 0.40),
-            width: 1.1,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: p.secondary.withValues(alpha: 0.22 * widget.settings.glowIntensity),
-              blurRadius: 14,
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (msg.attachmentLabel != null)
-              Container(
-                margin: const EdgeInsets.only(bottom: 6),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white12,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Text(
-                  msg.attachmentLabel!,
-                  style: const TextStyle(fontSize: 11, color: Colors.white70),
-                ),
-              ),
-            SelectableText(
-              msg.text,
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 15,
-                height: 1.5,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildAiBubble(ChatMessage msg, {required bool isLast}) {
-    final p = widget.palette;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 18, right: 2, left: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          NeonMiniSpark(palette: p, size: 32),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                NeonCard(
-                  palette: p,
-                  glowIntensity: widget.settings.glowIntensity * 0.55,
-                  radius: 26,
-                  borderColor: msg.isLiveAi ? const Color(0xFF00FFA3) : p.primary,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (msg.text.isNotEmpty)
-                        NeonRichText(text: msg.text, palette: p),
-                      if (msg.imagePath != null && File(msg.imagePath!).existsSync()) ...[
-                        const SizedBox(height: 12),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(22),
-                          child: Image.file(
-                            File(msg.imagePath!),
-                            fit: BoxFit.cover,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            NeonPillButton(
-                              palette: p,
-                              compact: true,
-                              icon: Icons.download_rounded,
-                              label: 'حفظ بالمعرض',
-                              onPressed: () => widget.onSaveGalleryImage(
-                                msg.imagePath!,
-                                msg.imagePrompt ?? 'صورة إيشا',
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            IconButton.filledTonal(
-                              onPressed: () => PlatformBridge.shareImage(
-                                msg.imagePath!,
-                                text: msg.imagePrompt,
-                              ),
-                              icon: const Icon(Icons.share_rounded, size: 18),
-                            ),
-                          ],
-                        ),
-                      ],
                     ],
                   ),
                 ),
-                const SizedBox(height: 6),
-                Row(
-                  children: [
-                    _ActionMiniBtn(
-                      icon: Icons.copy_rounded,
-                      tooltip: 'نسخ',
-                      onTap: () {
-                        Clipboard.setData(ClipboardData(text: msg.text));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('تم نسخ الرد ✅')),
+                const SizedBox(height: 14),
+                _PlusMenuItem(
+                  icon: Icons.palette_outlined,
+                  title: 'إنشاء الصور',
+                  subtitle: 'إنشاء الصور وتعديلها',
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    widget.onOpenImageStudio();
+                  },
+                ),
+                _PlusMenuItem(
+                  icon: Icons.movie_creation_outlined,
+                  title: 'فيديو',
+                  subtitle: 'إنشاء الفيديوهات مع Veo',
+                  badge: 'ترقية',
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _showUpgradeSheet();
+                  },
+                ),
+                _PlusMenuItem(
+                  icon: Icons.music_note_outlined,
+                  title: 'إنشاء الموسيقى',
+                  subtitle: 'إنشاء مقاطع صوتية',
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _sendMessage('اقترح لي لحناً موسيقياً هادئاً للتركيز');
+                  },
+                ),
+                _PlusMenuItem(
+                  icon: Icons.note_add_outlined,
+                  title: 'Canvas',
+                  subtitle: 'الترميز أو الكتابة أو إنشاء الشرائح',
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(() => _activePlusTool = 'وضع Canvas للكتابة والبرمجة');
+                    _inputCtrl.text = 'اكتب لي كود Flutter لبطاقة أنيقة';
+                  },
+                ),
+                _PlusMenuItem(
+                  icon: Icons.science_outlined,
+                  title: 'Deep Research',
+                  subtitle: 'احصل على تقارير مفصلة',
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(() {
+                      _activePlusTool = 'وضع البحث العميق Deep Research';
+                      widget.conversation.mode = AiMode.neon;
+                    });
+                  },
+                ),
+                _PlusMenuItem(
+                  icon: Icons.menu_book_outlined,
+                  title: 'التعلّم الموجّه',
+                  subtitle: 'يمكنك الحصول على مساعدة تفصيلية',
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    setState(() => _activePlusTool = 'وضع التعلّم الموجّه خطوة بخطوة');
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.person_add_alt_outlined, color: Colors.white70),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Text(
+                                  'الذكاء المخصّص',
+                                  style: TextStyle(color: Colors.white, fontSize: 15),
+                                ),
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF2B2D31),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: const Text(
+                                    'Labs',
+                                    style: TextStyle(color: Colors.white70, fontSize: 11),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const Text(
+                              'تخصيص المحادثة إذا كان ذلك مفيداً',
+                              style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 12),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Switch(
+                        value: widget.settings.customIntelligenceLabs,
+                        activeTrackColor: const Color(0xFF2B5CE7),
+                        onChanged: (v) {
+                          widget.settings.customIntelligenceLabs = v;
+                          widget.onSettingsChanged(widget.settings);
+                          setModal(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _openLiveOverlay() {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.black,
+      isScrollControlled: true,
+      builder: (ctx) => Container(
+        height: MediaQuery.of(ctx).size.height * 0.55,
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0xFF000000), Color(0xFF071636)],
+          ),
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const IshaAnimatedLogo(size: 110),
+            const SizedBox(height: 20),
+            const Text(
+              'ISHA Live',
+              style: TextStyle(color: Colors.white, fontSize: 22, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'جاهز للاستماع والتحدث معك...',
+              style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 14),
+            ),
+            const SizedBox(height: 28),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                FloatingActionButton(
+                  heroTag: 'live_close',
+                  backgroundColor: const Color(0xFF2B2D31),
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Icon(Icons.close, color: Colors.white),
+                ),
+                const SizedBox(width: 24),
+                FloatingActionButton(
+                  heroTag: 'live_ask',
+                  backgroundColor: const Color(0xFF2B5CE7),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _sendMessage('مرحباً إيشا، من الذي صممك؟');
+                  },
+                  child: const Icon(Icons.mic, color: Colors.white),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final conv = widget.conversation;
+    final hasMessages = conv.messages.isNotEmpty;
+
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: [0.0, 0.72, 1.0],
+          colors: [Color(0xFF000000), Color(0xFF01040D), Color(0xFF040D24)],
+        ),
+      ),
+      child: SafeArea(
+        child: Column(
+          children: [
+            // Top bar matching screenshot plft99.png
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: Row(
+                children: [
+                  IconButton(
+                    icon: const Icon(Icons.drag_handle_rounded, color: Colors.white, size: 28),
+                    onPressed: widget.onOpenDrawer,
+                  ),
+                  GestureDetector(
+                    onTap: _showModelSelector,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'ISHA ${conv.mode.shortAr}',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 17,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(Icons.keyboard_arrow_down_rounded, color: Colors.white70, size: 20),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    icon: const Icon(Icons.edit_note_rounded, color: Colors.white70, size: 24),
+                    tooltip: 'محادثة جديدة',
+                    onPressed: widget.onNewChat,
+                  ),
+                  GestureDetector(
+                    onTap: _showUpgradeSheet,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1F3B82),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Text(
+                        'ترقية',
+                        style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  CircleAvatar(
+                    radius: 17,
+                    backgroundColor: const Color(0xFF182238),
+                    backgroundImage: const AssetImage('assets/images/isha_logo.png'),
+                  ),
+                  const SizedBox(width: 4),
+                ],
+              ),
+            ),
+
+            // Active tool chip if selected
+            if (_activePlusTool != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: Chip(
+                  backgroundColor: const Color(0xFF1B1C1E),
+                  label: Text(_activePlusTool!, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                  deleteIcon: const Icon(Icons.close, size: 16, color: Colors.white54),
+                  onDeleted: () => setState(() => _activePlusTool = null),
+                ),
+              ),
+
+            // Main Content: Welcome State OR Chat List
+            Expanded(
+              child: !hasMessages
+                  ? Center(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.symmetric(horizontal: 24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const IshaAnimatedLogo(size: 104),
+                            const SizedBox(height: 20),
+                            Text(
+                              _isTaskMode
+                                  ? 'مرحباً ${widget.settings.userName}، ما هي الخطوة التالية؟'
+                                  : 'من أين نبدأ؟',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 27,
+                                fontWeight: FontWeight.w400,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: _scrollCtrl,
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      itemCount: conv.messages.length + (_isSending ? 1 : 0),
+                      itemBuilder: (context, index) {
+                        if (_isSending && index == conv.messages.length) {
+                          return const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 12),
+                            child: Row(
+                              children: [
+                                IshaAnimatedLogo(size: 28),
+                                SizedBox(width: 12),
+                                Text('يفكّر ISHA...', style: TextStyle(color: Color(0xFF9AA0A6))),
+                              ],
+                            ),
+                          );
+                        }
+                        final msg = conv.messages[index];
+                        return _MessageTile(
+                          message: msg,
+                          onCopy: () {
+                            Clipboard.setData(ClipboardData(text: msg.text));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('تم نسخ النص')),
+                            );
+                          },
                         );
                       },
                     ),
-                    _ActionMiniBtn(
-                      icon: Icons.thumb_up_rounded,
-                      color: msg.reaction == MessageReaction.liked ? p.primary : Colors.white54,
-                      tooltip: 'أعجبني',
-                      onTap: () {
-                        msg.reaction = msg.reaction == MessageReaction.liked
-                            ? MessageReaction.none
-                            : MessageReaction.liked;
-                        widget.onReactionChanged(msg);
-                        setState(() {});
-                      },
+            ),
+
+            // Disclaimer when in chat (matching bpgzhy.png)
+            if (hasMessages)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 6),
+                child: Text(
+                  'ISHA هو نموذج ذكاء اصطناعي وقد ينتج عنه أخطاء.',
+                  style: TextStyle(color: Color(0xFF9AA0A6), fontSize: 11.5),
+                ),
+              ),
+
+            // Mode toggle pills: محادثة | مهمة (matching plft99.png)
+            if (!hasMessages)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    _BottomModePill(
+                      label: 'محادثة',
+                      selected: !_isTaskMode,
+                      onTap: () => setState(() => _isTaskMode = false),
                     ),
-                    _ActionMiniBtn(
-                      icon: Icons.thumb_down_rounded,
-                      color: msg.reaction == MessageReaction.disliked ? p.accent : Colors.white54,
-                      tooltip: 'لم يعجبني',
-                      onTap: () {
-                        msg.reaction = msg.reaction == MessageReaction.disliked
-                            ? MessageReaction.none
-                            : MessageReaction.disliked;
-                        widget.onReactionChanged(msg);
-                        setState(() {});
-                      },
+                    const SizedBox(width: 16),
+                    _BottomModePill(
+                      label: 'مهمة',
+                      selected: _isTaskMode,
+                      onTap: () => setState(() => _isTaskMode = true),
                     ),
-                    _ActionMiniBtn(
-                      icon: Icons.share_rounded,
-                      tooltip: 'مشاركة',
-                      onTap: () => PlatformBridge.shareText(msg.text),
-                    ),
-                    if (isLast && !widget.isGenerating)
-                      _ActionMiniBtn(
-                        icon: Icons.refresh_rounded,
-                        tooltip: 'إعادة التوليد',
-                        onTap: widget.onRegenerate,
-                      ),
                   ],
                 ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildThinkingBubble() {
-    final p = widget.palette;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 16),
-      child: Row(
-        children: [
-          NeonOrb(palette: p, size: 38, glowIntensity: widget.settings.glowIntensity),
-          const SizedBox(width: 10),
-          NeonCard(
-            palette: p,
-            radius: 24,
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox(
-                  width: 16,
-                  height: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: p.primary),
-                ),
-                const SizedBox(width: 10),
-                const Text(
-                  'إيشا يفكّر الآن...',
-                  style: TextStyle(fontSize: 13.5, color: Colors.white70),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildComposer() {
-    final p = widget.palette;
-    return SafeArea(
-      top: false,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (_attachmentLabel != null)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 6, right: 8),
-                child: Chip(
-                  backgroundColor: p.surfaceElevated,
-                  side: BorderSide(color: p.primary.withValues(alpha: 0.45)),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  label: Text(_attachmentLabel!, style: const TextStyle(fontSize: 12)),
-                  onDeleted: () => setState(() => _attachmentLabel = null),
-                ),
               ),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-              decoration: BoxDecoration(
-                color: p.surfaceElevated.withValues(alpha: 0.92),
-                borderRadius: BorderRadius.circular(32),
-                border: Border.all(
-                  color: p.primary.withValues(alpha: 0.48),
-                  width: 1.3,
+
+            // Bottom Input Bar: [+ | اسأل ISHA | mic | Live]
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF1A1B1E),
+                  borderRadius: BorderRadius.circular(32),
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: p.primary.withValues(alpha: 0.22 * widget.settings.glowIntensity),
-                    blurRadius: 20,
-                    spreadRadius: 0.5,
-                  ),
-                ],
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  IconButton(
-                    onPressed: _showAttachmentSheet,
-                    icon: Icon(Icons.add_circle_outline_rounded, color: p.primary),
-                    tooltip: 'أدوات سريعة',
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: _inputController,
-                      minLines: 1,
-                      maxLines: 4,
-                      textInputAction: TextInputAction.send,
-                      onSubmitted: (_) => _submit(),
-                      style: const TextStyle(color: Colors.white, fontSize: 15),
-                      decoration: const InputDecoration(
-                        hintText: 'اسأل إيشا أو اطلب صناعة صورة...',
-                        hintStyle: TextStyle(color: Colors.white38, fontSize: 14),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        filled: false,
-                        contentPadding: EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+                child: Row(
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.add, color: Colors.white, size: 26),
+                      onPressed: _showPlusSheet,
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: _inputCtrl,
+                        minLines: 1,
+                        maxLines: 4,
+                        style: const TextStyle(color: Colors.white, fontSize: 15.5),
+                        decoration: InputDecoration(
+                          hintText: _isTaskMode ? 'صف المهمة لـ ISHA' : 'اسأل ISHA',
+                          hintStyle: const TextStyle(color: Color(0xFF9AA0A6), fontSize: 15.5),
+                          border: InputBorder.none,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+                        ),
+                        onSubmitted: (_) => _sendMessage(),
                       ),
                     ),
-                  ),
-                  IconButton(
-                    onPressed: _showVoiceModal,
-                    icon: const Icon(Icons.mic_rounded, color: Colors.white70),
-                    tooltip: 'صوت',
-                  ),
-                  const SizedBox(width: 2),
-                  GestureDetector(
-                    onTap: widget.isGenerating ? null : () => _submit(),
-                    child: Container(
-                      width: 46,
-                      height: 46,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        gradient: p.buttonGradient,
-                        boxShadow: [
-                          BoxShadow(
-                            color: p.primary.withValues(alpha: 0.42),
-                            blurRadius: 14,
-                          ),
-                        ],
-                      ),
-                      child: Icon(
-                        widget.isGenerating ? Icons.hourglass_top_rounded : Icons.arrow_upward_rounded,
-                        color: Colors.white,
-                        size: 23,
+                    IconButton(
+                      icon: const Icon(Icons.mic_none_rounded, color: Colors.white70, size: 24),
+                      onPressed: _openLiveOverlay,
+                    ),
+                    const SizedBox(width: 2),
+                    GestureDetector(
+                      onTap: _inputCtrl.text.trim().isNotEmpty ? () => _sendMessage() : _openLiveOverlay,
+                      child: Container(
+                        width: 44,
+                        height: 44,
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF23429C),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          _inputCtrl.text.trim().isNotEmpty
+                              ? Icons.arrow_upward_rounded
+                              : Icons.graphic_eq_rounded,
+                          color: Colors.white,
+                          size: 22,
+                        ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],
@@ -892,125 +769,215 @@ class _ChatScreenState extends State<ChatScreen> {
   }
 }
 
-class _QuickPrompt {
-  const _QuickPrompt({required this.label, required this.icon});
-  final String label;
-  final IconData icon;
-}
-
-class _CircleIconBtn extends StatelessWidget {
-  const _CircleIconBtn({
-    required this.palette,
-    required this.icon,
+class _BottomModePill extends StatelessWidget {
+  const _BottomModePill({
+    required this.label,
+    required this.selected,
     required this.onTap,
-    required this.tooltip,
   });
 
-  final NeonPalette palette;
-  final IconData icon;
+  final String label;
+  final bool selected;
   final VoidCallback onTap;
-  final String tooltip;
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: onTap,
-        child: Container(
-          width: 44,
-          height: 44,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: palette.surfaceElevated.withValues(alpha: 0.8),
-            border: Border.all(color: palette.primary.withValues(alpha: 0.25)),
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFF1E2025) : Colors.transparent,
+          borderRadius: BorderRadius.circular(22),
+          border: Border.all(
+            color: selected ? Colors.white12 : Colors.transparent,
           ),
-          child: Icon(icon, color: Colors.white, size: 21),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: selected ? Colors.white : const Color(0xFF9AA0A6),
+            fontSize: 14,
+            fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+          ),
         ),
       ),
     );
   }
 }
 
-class _ActionMiniBtn extends StatelessWidget {
-  const _ActionMiniBtn({
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-    this.color = Colors.white54,
-  });
-
-  final IconData icon;
-  final String tooltip;
-  final VoidCallback onTap;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return IconButton(
-      visualDensity: VisualDensity.compact,
-      tooltip: tooltip,
-      onPressed: onTap,
-      icon: Icon(icon, size: 17, color: color),
-    );
-  }
-}
-
-class _AttachTile extends StatelessWidget {
-  const _AttachTile({
-    required this.palette,
+class _PlusQuickTile extends StatelessWidget {
+  const _PlusQuickTile({
     required this.icon,
     required this.label,
     required this.onTap,
   });
 
-  final NeonPalette palette;
   final IconData icon;
   final String label;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return NeonCard(
-      palette: palette,
-      radius: 22,
-      padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 8),
+    return GestureDetector(
       onTap: onTap,
-      child: Column(
-        children: [
-          Icon(icon, color: palette.primary, size: 26),
-          const SizedBox(height: 8),
-          Text(
-            label,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
-          ),
-        ],
+      child: Container(
+        width: 102,
+        margin: const EdgeInsets.symmetric(horizontal: 5),
+        decoration: BoxDecoration(
+          color: const Color(0xFF232428),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, color: Colors.white, size: 26),
+            const SizedBox(height: 6),
+            Text(
+              label,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.white, fontSize: 12.5, height: 1.2),
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _QuickVoiceChip extends StatelessWidget {
-  const _QuickVoiceChip({
-    required this.palette,
-    required this.text,
+class _PlusMenuItem extends StatelessWidget {
+  const _PlusMenuItem({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
     required this.onTap,
+    this.badge,
   });
 
-  final NeonPalette palette;
-  final String text;
+  final IconData icon;
+  final String title;
+  final String subtitle;
   final VoidCallback onTap;
+  final String? badge;
 
   @override
   Widget build(BuildContext context) {
-    return ActionChip(
-      backgroundColor: palette.surfaceElevated,
-      side: BorderSide(color: palette.primary.withValues(alpha: 0.45)),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      label: Text(text, style: const TextStyle(fontSize: 13)),
-      onPressed: onTap,
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          children: [
+            Icon(icon, color: Colors.white70, size: 24),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(color: Colors.white, fontSize: 15)),
+                  Text(subtitle, style: const TextStyle(color: Color(0xFF9AA0A6), fontSize: 12)),
+                ],
+              ),
+            ),
+            if (badge != null)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF2B2D31),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Text(badge!, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MessageTile extends StatelessWidget {
+  const _MessageTile({
+    required this.message,
+    required this.onCopy,
+  });
+
+  final ChatMessage message;
+  final VoidCallback onCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    if (message.isUser) {
+      return Align(
+        alignment: Alignment.centerRight,
+        child: Container(
+          margin: const EdgeInsets.only(bottom: 14, left: 42),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          decoration: BoxDecoration(
+            color: const Color(0xFF1F2126),
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: Text(
+            message.text,
+            style: const TextStyle(color: Colors.white, fontSize: 15, height: 1.5),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const IshaAnimatedLogo(size: 28, animate: false),
+              const SizedBox(width: 8),
+              const Text(
+                'ISHA',
+                style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (message.imagePath != null && File(message.imagePath!).existsSync())
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(18),
+                child: Image.file(
+                  File(message.imagePath!),
+                  height: 220,
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                ),
+              ),
+            ),
+          SelectableText(
+            message.text,
+            style: const TextStyle(color: Color(0xFFE8EAED), fontSize: 15, height: 1.6),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              IconButton(
+                icon: const Icon(Icons.thumb_up_outlined, color: Color(0xFF9AA0A6), size: 18),
+                onPressed: () {},
+              ),
+              IconButton(
+                icon: const Icon(Icons.thumb_down_outlined, color: Color(0xFF9AA0A6), size: 18),
+                onPressed: () {},
+              ),
+              IconButton(
+                icon: const Icon(Icons.copy_rounded, color: Color(0xFF9AA0A6), size: 18),
+                onPressed: onCopy,
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

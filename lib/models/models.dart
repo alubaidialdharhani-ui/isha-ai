@@ -1,33 +1,37 @@
 import '../theme/neon_theme.dart';
 
 enum AiMode {
-  flash(
-    id: 'flash',
-    nameAr: 'إيشا فلاش',
-    shortAr: 'فلاش',
-    subtitleAr: 'إجابات سريعة وذكية يومياً',
+  adaptive(
+    id: 'adaptive',
+    nameAr: 'المتكيّف',
+    shortAr: 'المتكيّف',
+    subtitleAr: 'يتكيّف حسب احتياجاتك',
     geminiModel: 'gemini-2.5-flash',
+    isLockedByDefault: false,
   ),
-  pro(
-    id: 'pro',
-    nameAr: 'إيشا برو',
-    shortAr: 'برو',
-    subtitleAr: 'تحليل عميق وتفكير منظم',
-    geminiModel: 'gemini-2.5-pro',
-  ),
-  code(
-    id: 'code',
-    nameAr: 'إيشا كود',
-    shortAr: 'كود',
-    subtitleAr: 'برمجة، تصحيح أخطاء ومشاريع',
-    geminiModel: 'gemini-2.5-pro',
-  ),
-  art(
-    id: 'art',
-    nameAr: 'إيشا فن',
-    shortAr: 'فن',
-    subtitleAr: 'صناعة صور وأفكار إبداعية',
+  helium(
+    id: 'helium',
+    nameAr: 'مساعدة يومية',
+    shortAr: 'هيليوم',
+    subtitleAr: 'هيليوم',
     geminiModel: 'gemini-2.5-flash',
+    isLockedByDefault: false,
+  ),
+  neon(
+    id: 'neon',
+    nameAr: 'تحليل أعمق',
+    shortAr: 'Neon',
+    subtitleAr: 'Neon',
+    geminiModel: 'gemini-2.5-pro',
+    isLockedByDefault: false,
+  ),
+  carbon(
+    id: 'carbon',
+    nameAr: 'برمجة ومهام معقّدة',
+    shortAr: 'Carbon',
+    subtitleAr: 'Carbon',
+    geminiModel: 'gemini-2.5-pro',
+    isLockedByDefault: false,
   );
 
   const AiMode({
@@ -36,6 +40,7 @@ enum AiMode {
     required this.shortAr,
     required this.subtitleAr,
     required this.geminiModel,
+    required this.isLockedByDefault,
   });
 
   final String id;
@@ -43,12 +48,25 @@ enum AiMode {
   final String shortAr;
   final String subtitleAr;
   final String geminiModel;
+  final bool isLockedByDefault;
 
   static AiMode fromId(String? id) {
-    return AiMode.values.firstWhere(
-      (m) => m.id == id,
-      orElse: () => AiMode.flash,
-    );
+    switch (id) {
+      case 'flash':
+      case 'adaptive':
+        return AiMode.adaptive;
+      case 'art':
+      case 'helium':
+        return AiMode.helium;
+      case 'pro':
+      case 'neon':
+        return AiMode.neon;
+      case 'code':
+      case 'carbon':
+        return AiMode.carbon;
+      default:
+        return AiMode.adaptive;
+    }
   }
 }
 
@@ -118,7 +136,7 @@ class Conversation {
     required this.updatedAt,
     required this.messages,
     this.toolId,
-    this.mode = AiMode.flash,
+    this.mode = AiMode.adaptive,
   });
 
   final String id;
@@ -211,6 +229,34 @@ class SmartTool {
   final int colorIndex;
 }
 
+class NotebookItem {
+  NotebookItem({
+    required this.id,
+    required this.title,
+    this.pinned = false,
+    this.notes = '',
+  });
+
+  final String id;
+  String title;
+  bool pinned;
+  String notes;
+}
+
+class ScheduledTaskItem {
+  ScheduledTaskItem({
+    required this.id,
+    required this.title,
+    required this.description,
+    this.enabled = false,
+  });
+
+  final String id;
+  final String title;
+  final String description;
+  bool enabled;
+}
+
 class AppSettings {
   AppSettings({
     this.engineMode = EngineMode.local,
@@ -220,6 +266,8 @@ class AppSettings {
     this.glowIntensity = 0.85,
     this.hapticsEnabled = true,
     this.typingAnimation = true,
+    this.customIntelligenceLabs = true,
+    this.userName = 'Al-Ubaidi',
   });
 
   EngineMode engineMode;
@@ -229,6 +277,8 @@ class AppSettings {
   double glowIntensity;
   bool hapticsEnabled;
   bool typingAnimation;
+  bool customIntelligenceLabs;
+  String userName;
 
   bool get hasValidApiKey => geminiApiKey.trim().length > 10;
 
@@ -240,6 +290,8 @@ class AppSettings {
         'glowIntensity': glowIntensity,
         'hapticsEnabled': hapticsEnabled,
         'typingAnimation': typingAnimation,
+        'customIntelligenceLabs': customIntelligenceLabs,
+        'userName': userName,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -256,11 +308,14 @@ class AppSettings {
         glowIntensity: (json['glowIntensity'] as num?)?.toDouble() ?? 0.85,
         hapticsEnabled: json['hapticsEnabled'] as bool? ?? true,
         typingAnimation: json['typingAnimation'] as bool? ?? true,
+        customIntelligenceLabs: json['customIntelligenceLabs'] as bool? ?? true,
+        userName: json['userName'] as String? ?? 'Al-Ubaidi',
       );
 }
 
 const String kCreatorFullName = 'كمال عبد المحسن العبيدي';
 const String kAppNameAr = 'إيشا';
+const String kAppNameEn = 'ISHA';
 
 const List<SmartTool> kSmartTools = [
   SmartTool(
@@ -269,7 +324,7 @@ const List<SmartTool> kSmartTools = [
     subtitle: 'شرح مبسط، أسئلة اختبار، وخطط مذاكرة ذكية',
     starterPrompt: 'اشرح لي موضوعاً صعباً بطريقة سهلة وممتعة مع أسئلة مراجعة',
     systemHint: 'أنت مساعد دراسي ذكي تشرح المفاهيم ببساطة وتضع أسئلة مراجعة.',
-    defaultMode: AiMode.pro,
+    defaultMode: AiMode.neon,
     iconCode: 'school',
     colorIndex: 0,
   ),
@@ -277,9 +332,9 @@ const List<SmartTool> kSmartTools = [
     id: 'coder',
     title: 'المبرمج المحترف',
     subtitle: 'كتابة كود، تحليل الأخطاء، وهندسة المشاريع',
-    starterPrompt: 'اكتب لي كود Flutter لبطاقة نيون أنيقة بحواف مدورة',
+    starterPrompt: 'اكتب لي كود Flutter لبطاقة أنيقة بحواف مدورة',
     systemHint: 'أنت مهندس برمجيات خبير تكتب أكواداً نظيفة مع شرح موجز.',
-    defaultMode: AiMode.code,
+    defaultMode: AiMode.carbon,
     iconCode: 'code',
     colorIndex: 1,
   ),
@@ -289,7 +344,7 @@ const List<SmartTool> kSmartTools = [
     subtitle: 'ترجمة احترافية طبيعية بين العربية والإنجليزية وغيرها',
     starterPrompt: 'ترجم هذه الجملة إلى الإنجليزية بأسلوب احترافي: أهلاً بك في تطبيق إيشا',
     systemHint: 'أنت مترجم محترف تقدم ترجمة دقيقة بأسلوب طبيعي.',
-    defaultMode: AiMode.flash,
+    defaultMode: AiMode.adaptive,
     iconCode: 'translate',
     colorIndex: 2,
   ),
@@ -299,7 +354,7 @@ const List<SmartTool> kSmartTools = [
     subtitle: 'رسائل رسمية، منشورات، قصص، وسكربتات إبداعية',
     starterPrompt: 'اكتب لي رسالة بريد إلكتروني رسمية ومقنعة لطلب تعاون في مشروع تقني',
     systemHint: 'أنت كاتب محتوى مبدع تصيغ النصوص بوضوح وجاذبية.',
-    defaultMode: AiMode.flash,
+    defaultMode: AiMode.helium,
     iconCode: 'edit',
     colorIndex: 0,
   ),
@@ -309,7 +364,7 @@ const List<SmartTool> kSmartTools = [
     subtitle: 'تحويل النصوص الطويلة إلى نقاط مركزة ومفيدة',
     starterPrompt: 'لخّص لي هذا النص في 5 نقاط رئيسية واضحة',
     systemHint: 'أنت خبير تلخيص وتحليل تستخرج الأفكار الجوهرية بدقة.',
-    defaultMode: AiMode.pro,
+    defaultMode: AiMode.neon,
     iconCode: 'summarize',
     colorIndex: 1,
   ),
@@ -319,7 +374,7 @@ const List<SmartTool> kSmartTools = [
     subtitle: 'جداول يومية، إدارة الوقت، وبناء العادات الناجحة',
     starterPrompt: 'خطط لي جدولي اليومي بين الدراسة والرياضة وتعلم البرمجة',
     systemHint: 'أنت مستشار إنتاجية ترتب الجداول والأولويات بشكل عملي.',
-    defaultMode: AiMode.flash,
+    defaultMode: AiMode.helium,
     iconCode: 'calendar',
     colorIndex: 2,
   ),
@@ -329,7 +384,7 @@ const List<SmartTool> kSmartTools = [
     subtitle: 'تحويل فكرتك إلى وصف احترافي لتوليد صور مبهرة',
     starterPrompt: 'اكتب لي وصفاً فنياً مذهلاً لصورة مدينة مستقبلية مضاءة بالنيون',
     systemHint: 'أنت خبير برومبتات فنية تصيغ أوصافاً غنية بالتفاصيل والإضاءة.',
-    defaultMode: AiMode.art,
+    defaultMode: AiMode.adaptive,
     iconCode: 'sparkles',
     colorIndex: 0,
   ),
@@ -339,7 +394,7 @@ const List<SmartTool> kSmartTools = [
     subtitle: 'أفكار مشاريع، تطبيقات، ومحتوى مبتكر خارج الصندوق',
     starterPrompt: 'أعطني 5 أفكار تطبيقات مبتكرة ومطلوبة في عام 2026',
     systemHint: 'أنت مبدع استراتيجي تقدم أفكاراً أصلية وقابلة للتنفيذ.',
-    defaultMode: AiMode.pro,
+    defaultMode: AiMode.neon,
     iconCode: 'bulb',
     colorIndex: 1,
   ),

@@ -20,7 +20,7 @@ void main() {
         final reply = await IshaBrain.respond(
           userText: q,
           history: const [],
-          mode: AiMode.flash,
+          mode: AiMode.adaptive,
           settings: AppSettings(),
         );
         expect(reply.text, contains(kCreatorFullName), reason: 'Missing creator name for: $q');
@@ -37,7 +37,7 @@ void main() {
       final r1 = await IshaBrain.respond(
         userText: '(25 * 4) + 18',
         history: const [],
-        mode: AiMode.flash,
+        mode: AiMode.adaptive,
         settings: AppSettings(),
       );
       expect(r1.text, contains('118'));
@@ -45,22 +45,20 @@ void main() {
       final r2 = await IshaBrain.respond(
         userText: 'احسب (٤٨ × ١٢) + ٢٥٠',
         history: const [],
-        mode: AiMode.flash,
+        mode: AiMode.adaptive,
         settings: AppSettings(),
       );
       expect(r2.text, contains('826'));
     });
   });
 
-  testWidgets('IshaApp renders Arabic neon UI shell with all four tabs', (tester) async {
+  testWidgets('IshaApp renders Gemini-style ISHA Arabic UI', (tester) async {
     await tester.pumpWidget(const IshaApp());
     await tester.pump();
 
-    expect(find.text('أهلاً بك في إيشا'), findsOneWidget);
+    expect(find.text('من أين نبدأ؟'), findsOneWidget);
     expect(find.text('محادثة'), findsOneWidget);
-    expect(find.text('الصور'), findsOneWidget);
-    expect(find.text('الأدوات'), findsOneWidget);
-    expect(find.text('الإعدادات'), findsOneWidget);
-    expect(find.textContaining(kCreatorFullName), findsOneWidget);
+    expect(find.text('مهمة'), findsOneWidget);
+    expect(find.text('ISHA المتكيّف'), findsOneWidget);
   });
 }
